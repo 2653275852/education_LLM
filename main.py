@@ -118,8 +118,21 @@ app = FastAPI(
 # 挂载静态文件目录
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
+# 创建uploads目录用于存储上传的文件（如果不存在）
+import os
+if not os.path.exists("uploads"):
+    os.makedirs("uploads")
+
+# 挂载上传文件目录
+app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
+
 # 配置模板
 templates = Jinja2Templates(directory="templates")
+
+# 添加文档上传页面路由
+@app.get("/document_upload", response_class=HTMLResponse)
+async def document_upload_page(request: Request):
+    return templates.TemplateResponse("document_upload.html", {"request": request})
 
 # 包含API路由
 app.include_router(api_router, prefix="/api")
@@ -134,4 +147,4 @@ async def test_endpoint():
     return {"message": "服务器运行正常"}
 
 if __name__ == "__main__":
-    uvicorn.run(app, host=settings.APP_HOST, port=settings.APP_PORT)
+    uvicorn.run(app, host="localhost", port=settings.APP_PORT)

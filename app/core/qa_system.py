@@ -3,92 +3,16 @@
 实现基于LangChain和Qwen API的知识问答功能
 """
 from typing import Dict, List, Any, Optional
+import os
 from langchain.chains import LLMChain
 from langchain.prompts import PromptTemplate
 from langchain_community.vectorstores import Milvus
+from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_community.llms import Tongyi
 from elasticsearch import Elasticsearch
 # 移除QwenAPI导入，使用更通用的实现或模拟
 from app.core.config import settings
-from app.core.cache import cache_manager
 import json
-import dashscope
-from http import HTTPStatus
-import urllib3
-
-# 禁用不安全请求的警告
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-
-
-class QwenEmbeddings:
-    """Qwen Embeddings模型包装类"""
-    
-    def __init__(self, model_name: str = "multimodal-embedding-v1"):
-        """
-        初始化Qwen Embeddings模型
-        
-        Args:
-            model_name: 模型名称，默认为multimodal-embedding-v1
-        """
-        self.model_name = model_name
-        dashscope.api_key = settings.QWEN_API_KEY
-    
-    def embed_documents(self, texts: List[str]) -> List[List[float]]:
-        """
-        对文档列表进行嵌入编码
-        
-        Args:
-            texts: 文本列表
-            
-        Returns:
-            嵌入向量列表
-        """
-        embeddings = []
-        for text in texts:
-            try:
-                response = dashscope.TextEmbedding.call(
-                    model="text-embedding-v1",
-                    input=text
-                )
-                if response.status_code == HTTPStatus.OK:
-                    embeddings.append(response.output["embeddings"][0]["embedding"])
-                else:
-                    print(f"Error calling TextEmbedding: {response}")
-                    # 如果调用失败，添加一个默认的零向量
-                    embeddings.append([0.0] * 1024)
-            except Exception as e:
-                print(f"Error generating embedding for text: {e}")
-                # 如果出现异常，添加一个默认的零向量
-                embeddings.append([0.0] * 1024)
-        return embeddings
-    
-    def embed_query(self, text: str) -> List[float]:
-        """
-        对查询文本进行嵌入编码
-        
-        Args:
-            text: 查询文本
-            
-        Returns:
-            嵌入向量
-        """
-        try:
-            # 对于查询，我们使用multimodal-embedding-v1模型
-            response = dashscope.MultiModalEmbedding.call(
-                model=self.model_name,
-                input=[{"text": text}]
-            )
-            if response.status_code == HTTPStatus.OK:
-                return response.output["embedding"]
-            else:
-                print(f"Error calling MultiModalEmbedding: {response}")
-                # 如果调用失败，返回一个默认的零向量
-                return [0.0] * 1024
-        except Exception as e:
-            print(f"Error generating embedding for query: {e}")
-            # 如果出现异常，返回一个默认的零向量
-            return [0.0] * 1024
-
 
 class QASystem:
     """问答系统类"""
@@ -102,21 +26,38 @@ class QASystem:
         )
         
         # 初始化Elasticsearch客户端 (适配8.x版本)
-        # 根据用户提供的信息配置Elasticsearch客户端
         self.es_client = Elasticsearch(
-            hosts=[f"https://{settings.ELASTICSEARCH_HOST}:{settings.ELASTICSEARCH_PORT}"],
-            basic_auth=("elastic", "U3sp9t+A3ghrWa1HRiI="),
+            hosts=[f"http://{settings.ELASTICSEARCH_HOST}:{settings.ELASTICSEARCH_PORT}"],
             verify_certs=False,
-            # 禁用警告信息
-            ssl_show_warn=False
+            timeout=30
         )
         
         # 初始化Milvus连接
         self.milvus_host = settings.MILVUS_HOST
         self.milvus_port = settings.MILVUS_PORT
         
-        # 初始化嵌入模型，使用Qwen的multimodal-embedding-v1
-        self.embeddings = QwenEmbeddings(model_name="multimodal-embedding-v1")
+        # 初始化嵌入模型，使用BAAI/bge-large-zh-v1.5中文嵌入模型
+        # 这个模型专门针对中文进行了优化，在中文文本处理方面表现更好
+        model_path = "./models/bge-large-zh"
+        if os.path.exists(model_path):
+            # 如果本地模型存在，则使用本地模型
+            # 首先修复模型文件名问题
+            pooling_config_path = os.path.join(model_path, "1_Pooling", "config .json")
+            fixed_pooling_config_path = os.path.join(model_path, "1_Pooling", "config.json")
+            if os.path.exists(pooling_config_path) and not os.path.exists(fixed_pooling_config_path):
+                os.rename(pooling_config_path, fixed_pooling_config_path)
+                print("修复了模型配置文件名中的空格问题")
+            
+            print(f"使用本地模型: {model_path}")
+            self.embeddings = HuggingFaceEmbeddings(
+                model_name=model_path
+            )
+        else:
+            # 否则使用在线模型（需要网络下载）
+            print("使用在线模型: BAAI/bge-large-zh-v1.5")
+            self.embeddings = HuggingFaceEmbeddings(
+                model_name="BAAI/bge-large-zh-v1.5"
+            )
     
     def elasticsearch_retrieval(self, query: str, index_name: str = "knowledge_base") -> List[Dict[str, Any]]:
         """
@@ -218,7 +159,7 @@ class QASystem:
         # 3. 合并和排序结果
         # 给Elasticsearch结果更高的权重（因为是关键词匹配）
         for result in es_results:
-            result["score"] = result["score"] * 1.2  # 提高关键词匹配的权重
+            result["score"] = result["score"] * 0.8  # 降低关键词匹配的权重
             
         # 合并结果
         combined_results = es_results + milvus_results
@@ -296,29 +237,18 @@ class QASystem:
         Returns:
             回答结果
         """
-        # 获取对话历史记录
-        conversation_history = cache_manager.get_conversation_history(user_id)
-        
         # 1. 混合检索相关知识
         retrieval_results = self.hybrid_retrieval(question)
         
-        # 2. 构造提示词，包含对话历史
+        # 2. 构造提示词
         context = "\n".join([f"来源: {r['source']}\n内容: {r['content']}" for r in retrieval_results])
         
-        # 构建对话历史字符串
-        history_str = ""
-        if conversation_history:
-            history_str = "\n\n对话历史:\n"
-            for conv in conversation_history:
-                history_str += f"用户: {conv['question']}\n助手: {conv['answer']}\n"
-        
         prompt = f"""
-        请根据以下背景知识和对话历史回答问题。如果背景知识中没有相关信息，请说明无法根据提供的资料回答该问题。
+        请根据以下背景知识回答问题。如果背景知识中没有相关信息，请说明无法根据提供的资料回答该问题。
 
         背景知识:
         {context}
-        
-        {history_str}
+
         问题: {question}
 
         请提供准确、简洁的回答:
@@ -332,15 +262,11 @@ class QASystem:
             print(f"调用Qwen API出错: {e}")
             answer = "抱歉，暂时无法回答您的问题。"
         
-        # 4. 保存对话历史记录（最多保留3轮对话）
-        sources = [r['source'] for r in retrieval_results]
-        cache_manager.add_conversation_history(user_id, question, answer, sources, max_history=3)
-        
-        # 5. 返回结果
+        # 4. 返回结果
         return {
             "question": question,
             "answer": answer,
-            "sources": sources,
+            "sources": [r['source'] for r in retrieval_results],
             "confidence": retrieval_results[0]['score'] if retrieval_results else 0.0
         }
 

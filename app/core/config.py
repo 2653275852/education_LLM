@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     MYSQL_DATABASE: str = os.getenv("MYSQL_DATABASE", "education_assistant")
     
     # 应用配置
-    APP_HOST: str = os.getenv("APP_HOST", "0.0.0.0")
+    APP_HOST: str = os.getenv("APP_HOST", "localhost")
     APP_PORT: int = int(os.getenv("APP_PORT", 8000))
     DEBUG: bool = os.getenv("DEBUG", "False").lower() == "true"
 

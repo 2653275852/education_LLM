@@ -22,6 +22,7 @@ source venv/bin/activate
 echo "安装项目依赖..."
 pip install -r requirements.txt
 
-# 启动应用
+# 启动应用，使用localhost作为主机地址
 echo "启动AI教育助手..."
+export APP_HOST=localhost
 python3.10 main.py

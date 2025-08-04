@@ -22,8 +22,9 @@ REM 安装依赖
 echo 安装项目依赖...
 pip install -r requirements.txt
 
-REM 启动应用
+REM 启动应用，使用localhost作为主机地址
 echo 启动AI教育助手...
+set APP_HOST=localhost
 python main.py
 
 pause

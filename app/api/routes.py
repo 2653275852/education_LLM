@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from typing import List, Optional
 from app.core.qa_system import qa_system
+from app.core.qa_chain import qa_chain_system  # 新增导入
 from app.core.recommendation import recommendation_system
 from app.core.cache import cache_manager
 from app.utils.document_processor import DocumentProcessor
@@ -16,6 +17,12 @@ from app.schemas.schemas import (
 
 # 创建API路由器
 router = APIRouter()
+
+# 导入文档路由
+from app.api.document_routes import router as document_router
+
+# 包含文档路由
+router.include_router(document_router)
 
 class QueryModel(BaseModel):
     question: str
@@ -48,7 +55,27 @@ async def query_knowledge(query: QueryModel):
         if cached_answer:
             return cached_answer
         
-        # 生成新的回答
+        # 生成新的回答（使用新的链式调用系统）
+        answer = qa_chain_system.answer_question(query.question, query.user_id)
+        
+        # 缓存回答（短期）
+        cache_manager.set_short_term_cache(f"qa:{query.user_id}:{query.question}", answer)
+        
+        return answer
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"处理问答时出错: {str(e)}")
+
+# 保留使用旧系统的端点作为对比
+@router.post("/query-old", response_model=QuestionAnswerResponse)
+async def query_knowledge_old(query: QueryModel):
+    """处理知识问答请求（使用旧系统）"""
+    try:
+        # 检查短期缓存中是否有相关回答
+        cached_answer = cache_manager.get_short_term_cache(f"qa:{query.user_id}:{query.question}")
+        if cached_answer:
+            return cached_answer
+        
+        # 生成新的回答（使用旧系统）
         answer = qa_system.answer_question(query.question, query.user_id)
         
         # 缓存回答（短期）
@@ -96,28 +123,18 @@ async def process_document(doc_info: DocumentProcessModel):
         raise HTTPException(status_code=500, detail=f"处理文档时出错: {str(e)}")
 
 @router.post("/update_progress")
-async def update_progress(progress_info: ProgressUpdateModel):
+async def update_progress(progress: ProgressUpdateModel):
     """更新学习进度"""
     try:
         success = recommendation_system.update_user_progress(
-            progress_info.user_id,
-            progress_info.subject,
-            progress_info.progress
+            progress.user_id,
+            progress.subject,
+            progress.progress
         )
         
-        return {
-            "user_id": progress_info.user_id,
-            "subject": progress_info.subject,
-            "success": success
-        }
+        if success:
+            return {"message": "学习进度更新成功"}
+        else:
+            raise HTTPException(status_code=500, detail="学习进度更新失败")
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"更新进度时出错: {str(e)}")
-
-@router.get("/user_profile/{user_id}")
-async def get_user_profile(user_id: str):
-    """获取用户画像"""
-    try:
-        profile = recommendation_system.analyze_user_profile(user_id)
-        return profile
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"获取用户画像时出错: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"更新学习进度时出错: {str(e)}")

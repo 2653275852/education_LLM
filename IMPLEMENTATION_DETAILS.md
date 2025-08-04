@@ -75,16 +75,6 @@ class CacheManager:
             # 设置过期时间（1小时）
             self.redis_client.expire(list_key, 3600)
             
-            # 同时保存到MySQL数据库
-            try:
-                ConversationDAO.add_conversation(user_id, question, answer, sources)
-            except Exception as e:
-                print(f"保存对话记录到MySQL时出错: {e}")
-            
-            return True
-        except Exception as e:
-            print(f"添加对话历史记录时出错: {e}")
-            return False
     
     def set_user_preference(self, user_id: str, preference: Dict[str, Any], expire: int = 2592000) -> bool:
         """
@@ -99,37 +89,9 @@ class CacheManager:
             是否设置成功
         """
         try:
-            # 使用HSET命令将字典存储为Hash
-            hash_key = f"user_preference:{user_id}"
-            result = self.redis_client.hset(hash_key, mapping=preference)
-            
-            # 设置过期时间
-            self.redis_client.expire(hash_key, expire)
             
             # 同时保存到MySQL数据库
             try:
-                # 解析偏好数据
-                knowledge_level = preference.get("knowledge_level", "beginner")
-                learning_style = preference.get("learning_style", "visual")
-                
-                # 解析JSON字符串字段
-                try:
-                    interests = json.loads(preference.get("interests", "[]"))
-                except:
-                    interests = []
-                    
-                try:
-                    progress = json.loads(preference.get("progress", "{}"))
-                except:
-                    progress = {}
-                
-                UserProfileDAO.create_or_update_user_profile(
-                    user_id=user_id,
-                    knowledge_level=knowledge_level,
-                    learning_style=learning_style,
-                    interests=interests,
-                    progress=progress
-                )
             except Exception as e:
                 print(f"保存用户偏好到MySQL时出错: {e}")
             
@@ -138,244 +100,6 @@ class CacheManager:
             print(f"设置用户偏好时出错: {e}")
             return False
 ```
-
-##### 数据访问对象实现
-文件：[app/database/data_access.py](file:///C:/Users/26532/Desktop/education_LLM/app/database/data_access.py)
-
-```python
-class UserProfileDAO:
-    """用户画像数据访问对象"""
-    
-    @staticmethod
-    def create_or_update_user_profile(
-        user_id: str, 
-        knowledge_level: str = "beginner",
-        learning_style: str = "visual",
-        interests: List[str] = None,
-        progress: Dict[str, float] = None
-    ) -> UserProfile:
-        """
-        创建或更新用户画像
-        
-        Args:
-            user_id: 用户ID
-            knowledge_level: 知识水平
-            learning_style: 学习风格
-            interests: 兴趣列表
-            progress: 学习进度
-            
-        Returns:
-            UserProfile对象
-        """
-        db = SessionLocal()
-        try:
-            # 检查用户画像是否存在
-            profile = db.query(UserProfile).filter(UserProfile.user_id == user_id).first()
-            
-            if profile:
-                # 更新现有画像
-                profile.knowledge_level = knowledge_level
-                profile.learning_style = learning_style
-                profile.interests = json.dumps(interests or [])
-                profile.progress = json.dumps(progress or {})
-                profile.updated_at = datetime.utcnow()
-            else:
-                # 创建新画像
-                profile = UserProfile(
-                    user_id=user_id,
-                    knowledge_level=knowledge_level,
-                    learning_style=learning_style,
-                    interests=json.dumps(interests or []),
-                    progress=json.dumps(progress or {})
-                )
-                db.add(profile)
-            
-            db.commit()
-            db.refresh(profile)
-            return profile
-        except Exception as e:
-            db.rollback()
-            raise e
-        finally:
-            db.close()
-
-class ConversationDAO:
-    """对话记录数据访问对象"""
-    
-    @staticmethod
-    def add_conversation(user_id: str, question: str, answer: str, sources: List[str] = None) -> Conversation:
-        """
-        添加对话记录
-        
-        Args:
-            user_id: 用户ID
-            question: 问题
-            answer: 回答
-            sources: 来源列表
-            
-        Returns:
-            Conversation对象
-        """
-        db = SessionLocal()
-        try:
-            conversation = Conversation(
-                user_id=user_id,
-                question=question,
-                answer=answer,
-                sources=json.dumps(sources or [])
-            )
-            db.add(conversation)
-            db.commit()
-            db.refresh(conversation)
-            return conversation
-        except Exception as e:
-            db.rollback()
-            raise e
-        finally:
-            db.close()
-```
-
-##### 在推荐系统中的应用
-文件：[app/core/recommendation.py](file:///C:/Users/26532/Desktop/education_LLM/app/core/recommendation.py)
-
-```python
-def analyze_user_profile(self, user_id: str) -> Dict[str, Any]:
-    """
-    分析用户画像
-    
-    Args:
-        user_id: 用户ID
-        
-    Returns:
-        用户画像数据
-    """
-    # 获取用户长期偏好
-    user_preference = cache_manager.get_user_preference(user_id)
-    
-    # 如果Redis中没有用户偏好数据，尝试从MySQL加载
-    if not user_preference:
-        try:
-            db_profile = UserProfileDAO.get_user_profile(user_id)
-            if db_profile:
-                # 将数据库中的数据转换为Redis Hash格式
-                user_preference = {
-                    "knowledge_level": db_profile.knowledge_level,
-                    "learning_style": db_profile.learning_style,
-                    "interests": json.dumps(
-                        json.loads(db_profile.interests) if db_profile.interests else []
-                    ),
-                    "progress": json.dumps(
-                        json.loads(db_profile.progress) if db_profile.progress else {}
-                    )
-                }
-                # 同步到Redis缓存
-                cache_manager.set_user_preference(user_id, user_preference)
-            else:
-                # 数据库中也没有数据，初始化默认数据
-                default_preference = {
-                    "knowledge_level": "beginner",
-                    "learning_style": "visual",
-                    "interests": json.dumps(["math", "science"]),  # 存储为JSON字符串
-                    "progress": json.dumps({  # 存储为JSON字符串
-                        "math": 0.0,
-                        "science": 0.0
-                    })
-                }
-                cache_manager.set_user_preference(user_id, default_preference)
-                user_preference = default_preference
-        except Exception as e:
-            print(f"从数据库加载用户画像时出错: {e}")
-            # 出错时使用默认数据
-            default_preference = {
-                "knowledge_level": "beginner",
-                "learning_style": "visual",
-                "interests": json.dumps(["math", "science"]),
-                "progress": json.dumps({
-                    "math": 0.0,
-                    "science": 0.0
-                })
-            }
-            cache_manager.set_user_preference(user_id, default_preference)
-            user_preference = default_preference
-    
-    # 解析JSON字符串字段
-    try:
-        interests = json.loads(user_preference.get("interests", "[]"))
-    except:
-        interests = []
-            
-    try:
-        progress = json.loads(user_preference.get("progress", "{}"))
-    except:
-        progress = {}
-        
-    return {
-        "user_id": user_id,
-        "knowledge_level": user_preference.get("knowledge_level", "beginner"),
-        "learning_style": user_preference.get("learning_style", "visual"),
-        "interests": interests,
-        "progress": progress
-    }
-    
-    def update_user_progress(self, user_id: str, subject: str, progress: float) -> bool:
-        """
-        更新用户学习进度
-        
-        Args:
-            user_id: 用户ID
-            subject: 学科
-            progress: 学习进度 (0-1)
-            
-        Returns:
-            是否更新成功
-        """
-        try:
-            # 获取用户偏好数据
-            user_preference = cache_manager.get_user_preference(user_id)
-            
-            # 解析进度数据
-            try:
-                progress_data = json.loads(user_preference.get("progress", "{}"))
-            except:
-                progress_data = {}
-            
-            # 更新进度
-            progress_data[subject] = progress
-            
-            # 更新Redis缓存
-            user_preference["progress"] = json.dumps(progress_data)
-            cache_manager.set_user_preference(user_id, user_preference)
-            
-            # 同时更新MySQL数据库
-            try:
-                UserProfileDAO.update_user_progress(user_id, subject, progress)
-            except Exception as e:
-                print(f"更新MySQL用户进度时出错: {e}")
-            
-            return True
-        except Exception as e:
-            print(f"更新用户进度时出错: {e}")
-            return False
-```
-
-#### 实现原理说明
-
-1. **双写策略**：
-   - 数据同时写入Redis缓存和MySQL数据库
-   - Redis用于快速读取，MySQL用于持久化存储
-
-2. **缓存预热**：
-   - 当Redis中没有数据时，从MySQL加载并更新到Redis
-   - 提高后续访问速度
-
-3. **数据一致性**：
-   - 使用数据库事务确保数据一致性
-   - 异常处理保证系统稳定性
-
-4. **性能优化**：
-   - 优先从Redis读取数据
-   - 异步更新MySQL数据库
-   - 减少数据库访问压力
 
 ### 2.2 混合检索增强生成实现
 
@@ -414,37 +138,6 @@ def elasticsearch_retrieval(self, query: str, index_name: str = "knowledge_base"
         检索结果列表
     """
     try:
-        # 执行Elasticsearch搜索
-        search_body = {
-            "query": {
-                "multi_match": {
-                    "query": query,
-                    "fields": ["content", "title"],
-                    "type": "best_fields"
-                }
-            },
-            "size": 5
-        }
-        
-        response = self.es_client.search(
-            index=index_name,
-            body=search_body
-        )
-        
-        # 解析结果
-        results = []
-        for hit in response['hits']['hits']:
-            results.append({
-                "content": hit['_source'].get('content', ''),
-                "source": hit['_source'].get('source', ''),
-                "score": hit['_score'],
-                "id": hit['_id']
-            })
-        
-        return results
-    except Exception as e:
-        print(f"Elasticsearch检索出错: {e}")
-        return []
 ```
 
 ##### Milvus向量检索实现
@@ -463,30 +156,6 @@ def milvus_retrieval(self, query: str, collection_name: str = "knowledge_base") 
         检索结果列表
     """
     try:
-        # 连接到Milvus
-        vector_store = Milvus(
-            embedding_function=self.embeddings,
-            collection_name=collection_name,
-            host=self.milvus_host,
-            port=self.milvus_port
-        )
-        
-        # 执行相似性搜索
-        docs = vector_store.similarity_search_with_score(query, k=5)
-        
-        # 解析结果
-        results = []
-        for doc, score in docs:
-            results.append({
-                "content": doc.page_content,
-                "source": ", ".join([f"{k}:{v}" for k, v in doc.metadata.items()]) if doc.metadata else "",
-                "score": float(score)
-            })
-        
-        return results
-    except Exception as e:
-        print(f"Milvus检索出错: {e}")
-        return []
 ```
 
 ##### 混合检索实现
@@ -503,37 +172,6 @@ def hybrid_retrieval(self, query: str) -> List[Dict[str, Any]]:
     Returns:
         检索结果列表
     """
-    # 1. 先进行Elasticsearch关键词检索
-    es_results = self.elasticsearch_retrieval(query)
-    
-    # 2. 再进行Milvus语义检索
-    milvus_results = self.milvus_retrieval(query)
-    
-    # 3. 合并和排序结果
-    # 给Elasticsearch结果更高的权重（因为是关键词匹配）
-    for result in es_results:
-        result["score"] = result["score"] * 1.2  # 提高关键词匹配的权重
-        
-    # 合并结果
-    combined_results = es_results + milvus_results
-    
-    # 根据分数排序
-    combined_results.sort(key=lambda x: x["score"], reverse=True)
-    
-    # 去重（基于内容相似度）
-    unique_results = []
-    for result in combined_results:
-        # 检查是否已存在相似内容
-        is_duplicate = False
-        for existing in unique_results:
-            if self._is_similar_content(result["content"], existing["content"]):
-                is_duplicate = True
-                break
-        
-        if not is_duplicate and len(unique_results) < 5:  # 最多返回5个结果
-            unique_results.append(result)
-    
-    return unique_results
 ```
 
 #### 实现原理说明
@@ -573,212 +211,286 @@ Qwen嵌入模型
 
 #### 代码实现详解
 
-##### Qwen嵌入模型包装类
-文件：[app/core/qa_system.py](file:///C:/Users/26532/Desktop/education_LLM/app/core/qa_system.py)
+##### 在推荐系统中的应用
+文件：[app/core/recommendation.py](file:///C:/Users/26532/Desktop/education_LLM/app/core/recommendation.py)
 
 ```python
-class QwenEmbeddings:
-    """Qwen Embeddings模型包装类"""
+def analyze_user_profile(self, user_id: str) -> Dict[str, Any]:
+    """
+    分析用户画像
     
-    def __init__(self, model_name: str = "multimodal-embedding-v1"):
-        """
-        初始化Qwen Embeddings模型
+    Args:
+        user_id: 用户ID
         
-        Args:
-            model_name: 模型名称，默认为multimodal-embedding-v1
-        """
-        self.model_name = model_name
-        dashscope.api_key = settings.QWEN_API_KEY
+    Returns:
+        用户画像数据
+    """
     
-    def embed_documents(self, texts: List[str]) -> List[List[float]]:
-        """
-        对文档列表进行嵌入编码
-        
-        Args:
-            texts: 文本列表
-            
-        Returns:
-            嵌入向量列表
-        """
-        embeddings = []
-        for text in texts:
-            try:
-                response = dashscope.TextEmbedding.call(
-                    model="text-embedding-v1",
-                    input=text
-                )
-                if response.status_code == HTTPStatus.OK:
-                    embeddings.append(response.output["embeddings"][0]["embedding"])
-                else:
-                    print(f"Error calling TextEmbedding: {response}")
-                    # 如果调用失败，添加一个默认的零向量
-                    embeddings.append([0.0] * 1024)
-            except Exception as e:
-                print(f"Error generating embedding for text: {e}")
-                # 如果出现异常，添加一个默认的零向量
-                embeddings.append([0.0] * 1024)
-        return embeddings
-    
-    def embed_query(self, text: str) -> List[float]:
-        """
-        对查询文本进行嵌入编码
-        
-        Args:
-            text: 查询文本
-            
-        Returns:
-            嵌入向量
-        """
+    # 如果Redis中没有用户偏好数据，尝试从MySQL加载
+    if not user_preference:
         try:
-            # 对于查询，我们使用multimodal-embedding-v1模型
-            response = dashscope.MultiModalEmbedding.call(
-                model=self.model_name,
-                input=[{"text": text}]
-            )
-            if response.status_code == HTTPStatus.OK:
-                return response.output["embedding"]
+            db_profile = UserProfileDAO.get_user_profile(user_id)
+            if db_profile:
             else:
-                print(f"Error calling MultiModalEmbedding: {response}")
-                # 如果调用失败，返回一个默认的零向量
-                return [0.0] * 1024
         except Exception as e:
-            print(f"Error generating embedding for query: {e}")
-            # 如果出现异常，返回一个默认的零向量
-            return [0.0] * 1024
+            print(f"从数据库加载用户画像时出错: {e}")
+    
 ```
 
 #### 实现原理说明
-1. **文档嵌入**：
-   - 使用`text-embedding-v1`模型处理文档内容
-   - 适用于纯文本内容的向量化
 
-2. **查询嵌入**：
-   - 使用`multimodal-embedding-v1`模型处理查询
-   - 支持多模态输入（文本、图像等）
+1. **双写策略**：
+   - 数据同时写入Redis缓存和MySQL数据库
+   - Redis用于快速读取，MySQL用于持久化存储
 
-3. **错误处理**：
-   - 当API调用失败时返回默认的零向量
-   - 保证系统稳定性和兼容性
+2. **缓存预热**：
+   - 当Redis中没有数据时，从MySQL加载并更新到Redis
+   - 提高后续访问速度
 
-### 2.4 学习路径推荐实现
+3. **数据一致性**：
+   - 使用数据库事务确保数据一致性
+   - 异常处理保证系统稳定性
+
+4. **性能优化**：
+   - 优先从Redis读取数据
+   - 异步更新MySQL数据库
+   - 减少数据库访问压力
+
+### 2.4 LangChain链式调用实现
 
 #### 知识结构图
 ```
-学习路径推荐
-├── 用户画像分析
-│   ├── 功能：分析用户知识水平和学习偏好
-│   ├── 实现：从缓存中获取用户偏好数据
-│   └── 代码位置：app/core/recommendation.py
-├── 个性化推荐
-│   ├── 功能：根据用户画像生成学习路径
-│   ├── 实现：基于知识水平返回不同难度路径
-│   └── 代码位置：app/core/recommendation.py
-└── 学习进度更新
-    ├── 功能：更新用户学习进度
-    ├── 实现：将进度数据存储到缓存中
-    └── 代码位置：app/core/recommendation.py
+LangChain链式调用
+├── LCEL链构造
+│   ├── 功能：使用LangChain Expression Language构建处理链
+│   ├── 实现：组合RunnableParallel、提示词模板、LLM和输出解析器
+│   └── 代码位置：app/core/qa_chain.py
+├── 并行处理
+│   ├── 功能：同时处理上下文检索、问题传递和对话历史获取
+│   ├── 实现：使用RunnableParallel并行执行多个任务
+│   └── 代码位置：app/core/qa_chain.py
+├── 对话历史集成
+│   ├── 功能：集成用户对话历史以提供上下文感知的回答
+│   ├── 实现：从Redis缓存中获取并格式化对话历史
+│   └── 代码位置：app/core/qa_chain.py
+├── 自定义函数集成
+│   ├── 功能：将自定义函数包装为Runnable对象集成到LCEL链中
+│   ├── 实现：直接使用自定义方法作为Runnable组件
+│   └── 代码位置：app/core/qa_chain.py
+└── API集成
+    ├── 功能：通过API端点提供服务
+    ├── 实现：在FastAPI路由中调用链式处理
+    └── 代码位置：app/api/routes.py
 ```
 
 #### 代码实现详解
 
-##### 学习路径推荐系统
-文件：[app/core/recommendation.py](file:///C:/Users/26532/Desktop/education_LLM/app/core/recommendation.py)
+##### LCEL链构造
+文件：[app/core/qa_chain.py](file:///C:/Users/26532/Desktop/education_LLM/app/core/qa_chain.py)
 
 ```python
-class LearningPathRecommendation:
-    """学习路径推荐系统"""
-
-    def analyze_user_profile(self, user_id: str) -> Dict[str, Any]:
-        """
-        分析用户画像
-        
-        Args:
-            user_id: 用户ID
-            
-        Returns:
-            用户画像数据
-        """
+def _create_qa_chain(self):
+    """
+    创建基于LCEL的问答链
     
-    def update_user_progress(self, user_id: str, subject: str, progress: float) -> bool:
-        """
-        更新用户学习进度
+    Returns:
+        问答链
+    """
+    # 定义提示词模板
+    template = """
+    你是一个智能教育助手。请根据以下背景知识和对话历史回答问题。
+    如果背景知识中没有相关信息，请说明无法根据提供的资料回答该问题。
+    
+    背景知识:
+    {context}
+    
+    对话历史:
+    {history}
+    
+    问题: {question}
+    
+    请提供准确、简洁的回答:
+    """
+    
+    prompt = ChatPromptTemplate.from_template(template)
+    
+    # 创建完整的问答链
+    chain = (
+        RunnableParallel({
+            "context": self._retrieve_context,  # 检索相关文档
+            "question": RunnablePassthrough(),  # 传递原始问题
+            "history": self._get_conversation_history  # 获取对话历史
+        })
+        | prompt
+        | self.llm
+        | StrOutputParser()
+    )
+    
+    return chain
+```
+
+##### 并行处理实现
+文件：[app/core/qa_chain.py](file:///C:/Users/26532/Desktop/education_LLM/app/core/qa_chain.py)
+
+```python
+# 创建完整的问答链
+chain = (
+    RunnableParallel({
+        "context": self._retrieve_context,  # 检索相关文档
+        "question": RunnablePassthrough(),  # 传递原始问题
+        "history": self._get_conversation_history  # 获取对话历史
+    })
+    | prompt
+    | self.llm
+    | StrOutputParser()
+)
+```
+
+##### 对话历史集成实现
+文件：[app/core/qa_chain.py](file:///C:/Users/26532/Desktop/education_LLM/app/core/qa_chain.py)
+
+```python
+def _get_conversation_history(self, user_id: str) -> str:
+    """
+    获取用户对话历史
+    
+    Args:
+        user_id: 用户ID
         
-        Args:
-            user_id: 用户ID
-            subject: 学科
-            progress: 学习进度 (0-1)
-            
-        Returns:
-            是否更新成功
-        """
-        try:
-            
-            # 同时更新MySQL数据库
-            try:
-                UserProfileDAO.update_user_progress(user_id, subject, progress)
-            except Exception as e:
-                print(f"更新MySQL用户进度时出错: {e}")
-            
-            return True
-        except Exception as e:
-            print(f"更新用户进度时出错: {e}")
-            return False
+    Returns:
+        格式化的对话历史
+    """
+    try:
+        # 从Redis获取对话历史
+        history = cache_manager.redis_client.lrange(f"conversation_history:{user_id}", 0, 2)
+        
+        # 格式化历史记录
+        formatted_history = []
+        for item in history:
+            conversation = eval(item)  # 注意：实际使用中应使用json.loads
+            formatted_history.append(f"用户: {conversation['question']}")
+            formatted_history.append(f"助手: {conversation['answer']}")
+        
+        return "\n".join(formatted_history)
+    except Exception as e:
+        print(f"获取对话历史时出错: {e}")
+        return ""
+```
+
+##### 自定义函数集成实现
+文件：[app/core/qa_chain.py](file:///C:/Users/26532/Desktop/education_LLM/app/core/qa_chain.py)
+
+```python
+def _retrieve_context(self, question: str) -> str:
+    """
+    检索相关上下文信息
+    
+    Args:
+        question: 用户问题
+        
+    Returns:
+        相关上下文信息
+    """
+    # 1. 先进行Elasticsearch关键词检索
+    es_results = self._elasticsearch_retrieval(question)
+    
+    # 2. 再进行Milvus语义检索
+    milvus_results = self._milvus_retrieval(question)
+    
+    # 3. 合并和排序结果
+    # 给Elasticsearch结果更高的权重（因为是关键词匹配）
+    for result in es_results:
+        result["score"] = result["score"] * 1.2  # 提高关键词匹配的权重
+        
+    # 合并结果
+    combined_results = es_results + milvus_results
+    
+    # 根据分数排序
+    combined_results.sort(key=lambda x: x["score"], reverse=True)
+    
+    # 去重（基于内容相似度）
+    unique_results = []
+    for result in combined_results:
+        # 检查是否已存在相似内容
+        is_duplicate = False
+        for existing in unique_results:
+            if self._is_similar_content(result["content"], existing["content"]):
+                is_duplicate = True
+                break
+        
+        if not is_duplicate and len(unique_results) < 3:  # 最多返回3个结果
+            unique_results.append(result)
+    
+    # 格式化上下文
+    context = "\n".join([
+        f"来源: {r['source']}\n内容: {r['content']}" 
+        for r in unique_results
+    ])
+    
+    return context
 ```
 
 #### 实现原理说明
-1. **用户画像分析**：
-   - 从Redis Hash中获取用户的长期偏好数据
-   - 当缓存中没有数据时，从MySQL数据库加载
-   - 分析用户的知识水平、学习风格和兴趣
 
-2. **个性化推荐**：
-   - 根据用户知识水平（初级、中级、高级）生成不同难度的学习路径
-   - 为每个阶段提供详细的学习内容、时间估计和资源推荐
+1. **LangChain Expression Language (LCEL)**：
+   - 使用LCEL构建链式调用，提供更清晰和可组合的方式处理复杂逻辑
+   - 通过`|`操作符连接不同的处理组件
 
-3. **学习进度更新**：
-   - 将用户的学习进度存储到Redis Hash中
-   - 同时更新MySQL数据库，确保数据持久化
-   - 用于后续的个性化推荐优化
+2. **并行处理**：
+   - 使用`RunnableParallel`同时执行多个任务，提高处理效率
+   - 可以并行检索上下文、获取对话历史和传递问题
 
-## 3. 数据流向说明
+3. **对话历史集成**：
+   - 从Redis缓存中获取用户对话历史
+   - 格式化历史记录并将其集成到提示词中，提供上下文感知的回答
 
-### 3.1 知识问答流程
+4. **自定义函数集成**：
+   - 直接将自定义方法作为Runnable组件集成到LCEL链中
+   - 无需使用`RunnableLambda`包装，因为类方法本身就是可调用对象
+   - `_retrieve_context`和`_get_conversation_history`等自定义方法直接作为链的一部分使用
+
+5. **API集成**：
+   - 在FastAPI路由中调用新的链式处理系统
+   - 保持与原有系统的兼容性，提供平滑过渡
+
+#### 应用场景
+
+1. **增强问答体验**：
+   - 通过并行处理提高响应速度
+   - 集成对话历史提供更连贯的对话体验
+
+2. **模块化设计**：
+   - 链式调用使系统更易于维护和扩展
+   - 每个组件可以独立测试和优化
+
+3. **性能优化**：
+   - 并行处理减少整体响应时间
+   - 更好的资源利用
+
+## 3. 数据库协同使用详解
+
+### 3.1 数据库角色划分
+
+#### 知识结构图
 ```
-用户提问 → FastAPI路由 → 获取对话历史 → 混合检索 → Qwen生成回答 → 保存对话历史 → 返回用户
-                ↑              ↓
-            Redis缓存    MySQL持久化
+数据库协同使用
+├── Redis
+│   ├── 功能：缓存和快速访问
+│   ├── 实现：存储短期对话缓存(List)和长期用户偏好(Hash)
+│   └── 代码位置：app/core/cache.py
+├── MySQL
+│   ├── 功能：数据持久化存储
+│   ├── 实现：用户数据持久化和离线分析
+│   └── 代码位置：app/database/init_db.py
+└── Milvus+Elasticsearch
+    ├── 功能：混合检索存储
+    ├── 实现：向量数据(Milvus)和文本索引(Elasticsearch)
+    └── 代码位置：app/core/qa_system.py
 ```
 
-### 3.2 学习路径推荐流程
+#### 代码实现详解
+
+##### Redis缓存管理
+文件：[app/core/cache.py](file:///C:/Users/26532/Desktop/education_LLM/app/core/cache.py)
+
 ```
-用户请求 → FastAPI路由 → 分析用户画像 → 生成学习路径 → 返回用户
-              ↓              ↑       ↓
-         Redis缓存检查   MySQL加载  MySQL更新
-```
-
-## 4. 项目部署说明
-
-### 4.1 环境要求
-- Python 3.10
-- MySQL 5.7+
-- Redis
-- Milvus 2.4+
-- Elasticsearch 8.8+
-
-### 4.2 部署步骤
-1. 创建并激活虚拟环境
-2. 安装依赖：`pip install -r requirements.txt`
-3. 配置环境变量：复制`.env.example`为`.env`并修改配置
-4. 初始化数据库：`python -m app.database.init_db`
-5. 运行服务：`python main.py`
-
-## 5. 总结
-
-本项目通过整合多种技术和工具，构建了一个功能完整的AI教育助手。通过Redis分层缓存、混合检索增强生成、Qwen嵌入模型和个性化推荐等技术，实现了高效的问答系统和个性化学习路径推荐功能。代码结构清晰，模块化设计良好，便于维护和扩展。
-
-特别地，我们优化了Redis缓存的实现：
-1. 使用Hash结构来存储用户偏好数据，提高访问效率
-2. 使用List结构实现LRU缓存策略的对话历史记录，保留最近3轮对话
-3. 实现了MySQL数据持久化，确保数据的长期保存和分析能力
-
-通过这些优化，系统不仅具有高性能的缓存访问能力，还具备了数据持久化和离线分析的能力，可以支持更复杂的业务场景。
