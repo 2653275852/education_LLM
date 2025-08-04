@@ -5,8 +5,7 @@ API路由模块
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from typing import List, Optional
-from app.core.qa_system import qa_system
-from app.core.qa_chain import qa_chain_system  # 新增导入
+from app.core.qa_chain import qa_chain_system
 from app.core.recommendation import recommendation_system
 from app.core.cache import cache_manager
 from app.utils.document_processor import DocumentProcessor
@@ -55,28 +54,8 @@ async def query_knowledge(query: QueryModel):
         if cached_answer:
             return cached_answer
         
-        # 生成新的回答（使用新的链式调用系统）
+        # 生成新的回答
         answer = qa_chain_system.answer_question(query.question, query.user_id)
-        
-        # 缓存回答（短期）
-        cache_manager.set_short_term_cache(f"qa:{query.user_id}:{query.question}", answer)
-        
-        return answer
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"处理问答时出错: {str(e)}")
-
-# 保留使用旧系统的端点作为对比
-@router.post("/query-old", response_model=QuestionAnswerResponse)
-async def query_knowledge_old(query: QueryModel):
-    """处理知识问答请求（使用旧系统）"""
-    try:
-        # 检查短期缓存中是否有相关回答
-        cached_answer = cache_manager.get_short_term_cache(f"qa:{query.user_id}:{query.question}")
-        if cached_answer:
-            return cached_answer
-        
-        # 生成新的回答（使用旧系统）
-        answer = qa_system.answer_question(query.question, query.user_id)
         
         # 缓存回答（短期）
         cache_manager.set_short_term_cache(f"qa:{query.user_id}:{query.question}", answer)

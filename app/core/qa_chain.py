@@ -280,6 +280,41 @@ class QAChainSystem:
         similarity = len(intersection) / len(union)
         return similarity > threshold
     
+    def dynamic_chunking(self, document: str) -> List[str]:
+        """
+        动态分块策略
+        
+        Args:
+            document: 原始文档内容
+            
+        Returns:
+            分块后的文档片段列表
+        """
+        # 实现基本的语义分块逻辑
+        # 1. 按段落分割
+        paragraphs = document.split('\n\n')
+        
+        # 2. 对较长的段落进行二次分块
+        chunks = []
+        chunk_size = 500  # 每块最大字符数
+        current_chunk = ""
+        
+        for paragraph in paragraphs:
+            # 如果当前块加上新段落不超过大小限制
+            if len(current_chunk) + len(paragraph) < chunk_size:
+                current_chunk += paragraph + "\n\n"
+            else:
+                # 否则保存当前块，并开始新的块
+                if current_chunk:  # 确保不是空块
+                    chunks.append(current_chunk)
+                current_chunk = paragraph + "\n\n"
+        
+        # 添加最后一个块
+        if current_chunk:
+            chunks.append(current_chunk)
+            
+        return chunks
+    
     def answer_question(self, question: str, user_id: str) -> Dict[str, Any]:
         """
         回答用户问题（使用链式调用）

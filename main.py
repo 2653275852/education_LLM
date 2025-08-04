@@ -36,8 +36,8 @@ async def query_knowledge(query: QueryModel):
         return cached_answer
     
     # 生成新的回答
-    from app.core.qa_system import qa_system
-    answer = qa_system.answer_question(query.question, query.user_id)
+    from app.core.qa_system import qa_chain_system
+    answer = qa_chain_system.answer_question(query.question, query.user_id)
     
     # 缓存回答（短期）
     cache_manager.set_short_term_cache(f"qa:{query.user_id}:{query.question}", answer)
